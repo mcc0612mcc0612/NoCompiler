@@ -389,17 +389,22 @@ theorem Fn.runStep (hst : f.StructSpec) {c : Code} (hinstr : ∀ k < f.size, f.i
       · simp only [Runner.optR_some]
         exact rn.later_next _ <| cont _ _ ι (k + 1) (by simp only [State.setPc_pc]; rw [hpc, f.pcOf_succ]) (hI.setPc _) (fun _ _ => rfl) hk1.2
     | some e2 =>
-      rw [h1, h2] at hk1; simp only [Bool.and_eq_true] at hk1
+      rw [h1, h2] at hk1; simp only [Bool.and_eq_true, Bool.or_eq_true] at hk1
       obtain ⟨ι', g1, g2, gt, gf⟩ := f.branch_sound hprot hI h1 h2 op
+      have hI' := hI.congr g2 (fun y hy => g1 y (hprot y hy))
       split
       · rename_i hb
+        -- a dead direction is not taken
+        rcases hk1.1 with hdead | hedge
+        · exact (Fn.deadDir_absurd hI' hdead (gt hb)).elim
         simp only [jumpTo, hpc, htgt, if_pos (f.pcOf_aligned hst k'), Runner.optR_some]
-        exact rn.later_next _ <| cont _ _ ι' k' (by simp) (((hI.congr g2 (fun y hy => g1 y (hprot y hy))).addFacts
-          (gt hb)).setPc _) g1 hk1.1
+        exact rn.later_next _ <| cont _ _ ι' k' (by simp) ((hI'.addFacts (gt hb)).setPc _) g1 hedge
       · rename_i hb
+        rcases hk1.2 with hdead | hedge
+        · exact (Fn.deadDir_absurd hI' hdead (gf (by simpa using hb))).elim
         simp only [Runner.optR_some]
-        exact rn.later_next _ <| cont _ _ ι' (k + 1) (by simp only [State.setPc_pc]; rw [hpc, f.pcOf_succ]) (((hI.congr g2
-          (fun y hy => g1 y (hprot y hy))).addFacts (gf (by simpa using hb))).setPc _) g1 hk1.2
+        exact rn.later_next _ <| cont _ _ ι' (k + 1) (by simp only [State.setPc_pc]; rw [hpc, f.pcOf_succ])
+          ((hI'.addFacts (gf (by simpa using hb))).setPc _) g1 hedge
   | jal rd off =>
     simp only [Fn.instrAt] at hk1
     by_cases hr1 : rd = 1

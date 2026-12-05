@@ -241,14 +241,21 @@ def retWitness (S : STy) : Subst :=
 def ret (S : STy) : Bool :=
   f.retOk S (f.retWitness S)
 
+/-- A branch direction no run takes: the type before the branch refutes one of the
+    direction's facts. Its edge needs no check (the target's type may mention values
+    that exist only on the other paths into it). -/
+def deadDir (S : STy) (ps : List Constr) : Bool := ps.any fun p => S.ent (.not p)
+
 def branchOk (k : Nat) (S : STy) (op : BrOp) (rs1 rs2 : Reg) (off : BitVec 13) : Bool :=
   match target k off.toInt with
   | none => false
   | some k' =>
     match S.reg rs1, S.reg rs2 with
     | some e1, some e2 =>
-      f.edge (some k) (S.addFacts (f.branchFacts S op e1 e2).1) k' &&
-        f.edge (some k) (S.addFacts (f.branchFacts S op e1 e2).2) (k + 1)
+      (deadDir S (f.branchFacts S op e1 e2).1 ||
+          f.edge (some k) (S.addFacts (f.branchFacts S op e1 e2).1) k') &&
+        (deadDir S (f.branchFacts S op e1 e2).2 ||
+          f.edge (some k) (S.addFacts (f.branchFacts S op e1 e2).2) (k + 1))
     | _, _ => f.edge (some k) S k' && f.edge (some k) S (k + 1)
 
 def jalOk (k : Nat) (S : STy) (off : BitVec 21) : Bool :=

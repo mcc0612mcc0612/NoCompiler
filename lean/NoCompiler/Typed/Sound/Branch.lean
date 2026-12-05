@@ -22,6 +22,16 @@ theorem Inv.addFacts {S : STy} {s : State} {ι : Val} {F : TokFp} (hI : Inv f T 
   · exact hps p h
   · exact hI.facts p h
 
+/-- A dead direction's facts do not all hold. -/
+theorem Fn.deadDir_absurd {S : STy} {s : State} {ι : Val} {F : TokFp}
+    (hI : Inv f T P s0 ι0 S s ι F) {ps : List Constr} (hd : Fn.deadDir S ps = true)
+    (hps : ∀ p ∈ ps, p.holds ι) : False := by
+  obtain ⟨p, hp, hn⟩ := List.any_eq_true.1 hd
+  have h := STy.ent_sound hn hI.hyps
+  have h' := hps p hp
+  simp only [Constr.holds, Constr.eval, Bool.not_eq_true'] at h h'
+  rw [h] at h'; cases h'
+
 /-- `u(e)`: its value is the word's unsigned value, and its facts hold. -/
 theorem urep_sound {S : STy} {x : Var} {e : IExpr} {ι ι' : Val} {w : Word}
     (hh : ∀ p ∈ S.hyps, p.holds ι) (hw : HasInt ι w e) (he : ∀ y ≤ e.maxVar, ι' y = ι y)
