@@ -12,6 +12,7 @@ pub mod kernel;
 pub mod linalg;
 mod linked_region;
 pub mod prove;
+mod release;
 pub mod relcert;
 pub mod rules;
 pub mod sigpre;

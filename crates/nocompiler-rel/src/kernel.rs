@@ -20,7 +20,7 @@
 //! callees' signatures assumed. The kernel never runs native code; a proof counts only with the
 //! standard axioms.
 //!
-//! One JSON line per function: file, function, result (proved | not-proved | out-of-memory |
+//! One JSON line per function: file, function, result (proved | refuted | not-proved | out-of-memory |
 //! timeout | heartbeats | lean-error), seconds, peak KB, axioms, return code, first error line.
 //! `--ledger` also writes a compact ledger: per file, the Rust checker's statuses, with every
 //! kernel-proved function marked proved. `--ledger-from` builds the ledger from earlier results
@@ -28,6 +28,7 @@
 //! `KERNEL_LOGDIR`.
 
 use crate::prove::{cflags_for, clang, env_or, lean_dir, link, root, run, typed_command};
+use crate::release::{self, Outcome};
 use nocompiler_typed::{
     lean_runtime::{self, Completion, Limits, Mode},
     prove::{AxiomPolicy, Evidence},
@@ -59,6 +60,10 @@ pub struct Args {
     /// Directory for Lean logs (KERNEL_LOGDIR).
     #[arg(long)]
     log_dir: Option<String>,
+    /// Directory for the released Lean modules, one `<stem>.release.lean` per file: a theorem
+    /// for each function proved, the statement alone for each one refuted or not proved.
+    #[arg(long, default_value = "nocompiler-release")]
+    release_dir: String,
     #[arg(long, hide = true)]
     checker: Option<String>,
     #[arg(required = true, value_name = "FILE.s[:FUNCTIONS]")]
@@ -127,7 +132,7 @@ fn wait_for_memory(mem: &str) {
     }
 }
 
-fn ident(name: &str) -> String {
+pub(crate) fn ident(name: &str) -> String {
     name.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' {
@@ -148,8 +153,15 @@ fn rel(src: &str) -> String {
         .unwrap_or_else(|_| src.to_string())
 }
 
-/// The exported record on the linked image with `def code`, and the functions in it.
-fn module(src: &str, tmp: &Path) -> Result<(String, Vec<String>), String> {
+/// A file ready for its proofs: the exported record on the linked image with `def code`, the
+/// functions in it, and the statements to release (`Err`: why there are none).
+struct Module {
+    head: String,
+    names: Vec<String>,
+    release: Result<release::Plan, String>,
+}
+
+fn module(src: &str, tmp: &Path) -> Result<Module, String> {
     let text = std::fs::read_to_string(src).map_err(|e| format!("{src}: {e}"))?;
     let stem = ident(
         &Path::new(src)
@@ -173,6 +185,7 @@ fn module(src: &str, tmp: &Path) -> Result<(String, Vec<String>), String> {
     let elf = tmp.join(format!("{stem}.elf"));
     link(&text, &obj, &elf, tmp, &stem).map_err(|_| "link failed".to_string())?;
     let exp = tmp.join(format!("{stem}.export.lean"));
+    let led = tmp.join(format!("{stem}.ledger.json"));
     let mut ck = typed_command()?;
     let _ = ck
         .arg("check")
@@ -181,6 +194,8 @@ fn module(src: &str, tmp: &Path) -> Result<(String, Vec<String>), String> {
         .arg(&exp)
         .arg("--image")
         .arg(&elf)
+        .arg("--ledger")
+        .arg(&led)
         .output();
     let body = std::fs::read_to_string(&exp).map_err(|_| "no record".to_string())?;
     let bytes = std::fs::read(&elf).map_err(|e| e.to_string())?;
@@ -207,7 +222,8 @@ fn module(src: &str, tmp: &Path) -> Result<(String, Vec<String>), String> {
         format!("{body}\n\nopen {ns}\nopen NoCompiler NoCompiler.A64\n\n")
     } else {
         format!(
-            "{body}\n\nopen {ns}\nopen NoCompiler NoCompiler.Typed\n\ndef code : Code := ⟨0x{:x}#64, #[{}]⟩\n\n",
+            "{}{body}\n\nopen {ns}\nopen NoCompiler NoCompiler.Typed\n\ndef code : Code := ⟨0x{:x}#64, #[{}]⟩\n\n",
+            release::IMPORT,
             sec.addr,
             ws.join(", ")
         )
@@ -222,12 +238,37 @@ fn module(src: &str, tmp: &Path) -> Result<(String, Vec<String>), String> {
             let (_sec, kw, off) = (w.next()?, w.next()?, w.next()?);
             (kw == "offset" && off.starts_with("0x")).then(|| name.to_string())
         })
-        .collect();
-    Ok((head, names))
+        .collect::<Vec<String>>();
+    let release = if a64 {
+        Err("AArch64 is not supported".to_string())
+    } else {
+        let symbols = e
+            .symbols
+            .iter()
+            .filter(|s| s.shndx != 0 && !s.name.is_empty())
+            .map(|s| (s.name.clone(), (s.value, s.size)))
+            .collect();
+        std::fs::read_to_string(&led)
+            .map_err(|e| format!("no checker ledger: {e}"))
+            .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))
+            .and_then(|ledger| release::Plan::new(&text, &ledger, &symbols, &names, ident))
+    };
+    Ok(Module {
+        head,
+        names,
+        release,
+    })
 }
 
-/// Prove one function's verdict in the kernel.
-fn prove(o: &Opts, head: &str, name: &str, tmp: &Path) -> Map<String, Value> {
+/// Prove one function's verdict in the kernel and, in the same Lean job, the theorem to release
+/// (when there is a plan). The result is about `chk_` alone, as without the release part.
+fn prove(
+    o: &Opts,
+    head: &str,
+    name: &str,
+    tmp: &Path,
+    plan: Option<&release::Plan>,
+) -> (Map<String, Value>, Option<Outcome>) {
     let id = ident(name);
     let f = tmp.join(format!("chk_{id}.lean"));
     let theorem = format!("chk_{id}");
@@ -235,15 +276,27 @@ fn prove(o: &Opts, head: &str, name: &str, tmp: &Path) -> Map<String, Value> {
         theorem: &theorem,
         policy: AxiomPolicy::Kernel,
     };
-    let text = evidence.module(&format!(
+    let mut text = evidence.module(&format!(
         "{head}set_option maxRecDepth 100000 in\ntheorem {theorem} : fn_{id}.check code = true := by decide +kernel\n"
     ));
+    // the release part comes after everything `chk_` needs, so that its messages are told
+    // apart by their source line
+    let base_lines = text.lines().count();
+    let stated = plan.map(|p| p.theorem(name));
+    if let (Some(p), Some(Ok(t))) = (plan, &stated) {
+        text.push_str(&format!(
+            "\n{}{t}{}",
+            p.prelude,
+            release::axiom_command(&format!("safe_{id}"))
+        ));
+    }
     let mut row = Map::new();
     row.insert("function".into(), json!(name));
     if let Err(e) = std::fs::write(&f, text) {
         row.insert("result".into(), json!("lean-error"));
         row.insert("error".into(), json!(e.to_string()));
-        return row;
+        let outcome = plan.map(|_| Outcome::Statement(format!("no Lean job: {e}")));
+        return (row, outcome);
     }
     wait_for_memory(&o.mem);
     let scope = format!("kernelcheck-{id}");
@@ -259,14 +312,20 @@ fn prove(o: &Opts, head: &str, name: &str, tmp: &Path) -> Map<String, Value> {
             peak_memory: true,
         },
     );
-    let out = &job.out;
     let rc = job.rc;
     let ax = evidence.report(&job);
+    let (base_out, release_out) = release::split_output(&job.out, &f.to_string_lossy(), base_lines);
+    let out = &base_out;
     let err = out.lines().find(|l| l.contains("error"));
+    let release_err = release_out.lines().find(|l| l.contains("error"));
+    // Lean exits 1 when only the release part has an error; `chk_` is then judged by its own
+    // messages and its axiom report, which Lean prints only for a theorem the kernel accepted
+    let completed =
+        job.success() || (job.completion == Completion::Failed && release_err.is_some());
     if let Some(d) = &o.log_dir {
         let _ = std::fs::write(
             Path::new(d).join(format!("{id}.log")),
-            format!("returncode {rc}\n{out}"),
+            format!("returncode {rc}\n{}", job.out),
         );
     }
     // the scope's OOM kill takes /usr/bin/time down too (no PEAK line); the journal says so
@@ -293,13 +352,16 @@ fn prove(o: &Opts, head: &str, name: &str, tmp: &Path) -> Map<String, Value> {
     } else if oom
         || job.completion == Completion::MemoryLimit
         || job.rc == 143
-        || out.contains("Killed")
+        || job.out.contains("Killed")
         || (job.peak_kb.is_none() && job.rc == -9)
     {
         "out-of-memory"
     } else if err.is_some_and(|e| e.contains("heartbeat")) {
         "heartbeats"
-    } else if err.is_none() && evidence.accepts(&job, ax.as_deref()) {
+    } else if err.is_none()
+        && completed
+        && ax.as_deref().is_some_and(|a| evidence.policy.accepts(a))
+    {
         "proved"
     } else if err.is_some_and(|e| e.contains("decide")) {
         "not-proved"
@@ -312,7 +374,7 @@ fn prove(o: &Opts, head: &str, name: &str, tmp: &Path) -> Map<String, Value> {
     row.insert("axioms".into(), json!(ax));
     row.insert("returncode".into(), json!(rc));
     let diagnostic = err.map(str::to_owned).or_else(|| {
-        (rc != 0)
+        (rc != 0 && result != "proved")
             .then(|| {
                 out.lines()
                     .find(|line| !line.trim().is_empty())
@@ -321,7 +383,26 @@ fn prove(o: &Opts, head: &str, name: &str, tmp: &Path) -> Map<String, Value> {
             .flatten()
     });
     row.insert("error".into(), json!(diagnostic));
-    row
+    let outcome = plan.map(|_| match (&stated, result) {
+        (Some(Err(why)), "proved") => Outcome::Statement(format!("chk_{id} is proved; {why}")),
+        (_, "proved") => match release::reported_axioms(&release_out) {
+            Some(axioms) if release_err.is_none() && evidence.policy.accepts(&axioms) => {
+                Outcome::Theorem
+            }
+            Some(axioms) if release_err.is_none() => Outcome::Statement(format!(
+                "chk_{id} is proved; safe_{id} depends on {}",
+                axioms.join(", ")
+            )),
+            _ => Outcome::Statement(format!(
+                "chk_{id} is proved; the soundness step failed: {}",
+                release_err.unwrap_or("no axiom report")
+            )),
+        },
+        _ => Outcome::Statement(format!(
+            "accepted by the checker; the Lean kernel did not prove chk_{id}: {result}"
+        )),
+    });
+    (row, outcome)
 }
 
 /// The compact ledger of one file: the Rust checker's statuses, kernel-proved functions marked
@@ -545,26 +626,103 @@ impl Args {
                         m.insert("result".into(), json!(why));
                         m
                     }],
-                    Ok((_, names))
-                        if names.is_empty() || only.iter().any(|f| !names.contains(f)) =>
-                    {
-                        let missing: Vec<_> = only.iter().filter(|f| !names.contains(f)).collect();
-                        vec![Map::from_iter([
-                            ("function".into(), json!("*")),
-                            ("result".into(), json!("invalid-input")),
-                            (
-                                "error".into(),
-                                json!(format!(
-                                    "no eligible proof functions or unknown selection: {missing:?}"
-                                )),
-                            ),
-                        ])]
+                    Ok(m) => {
+                        let Module {
+                            head,
+                            names,
+                            release,
+                        } = m;
+                        let plan = release.as_ref().ok();
+                        let mut outcomes = BTreeMap::new();
+                        // a function the Rust checker refuted has no proof to attempt: its row
+                        // says so and carries its statement
+                        let refuted = plan.map(|p| p.refuted()).unwrap_or_default();
+                        let known = |f: &String| names.contains(f) || refuted.contains(f);
+                        let mut rows =
+                            if (names.is_empty() && refuted.is_empty())
+                                || only.iter().any(|f| !known(f))
+                            {
+                                let missing: Vec<_> = only.iter().filter(|f| !known(f)).collect();
+                                vec![Map::from_iter([
+                                    ("function".into(), json!("*")),
+                                    ("result".into(), json!("invalid-input")),
+                                    (
+                                        "error".into(),
+                                        json!(format!(
+                                        "no eligible proof functions or unknown selection: {missing:?}"
+                                    )),
+                                    ),
+                                ])]
+                            } else {
+                                let selected = |n: &&String| only.is_empty() || only.contains(n);
+                                let mut rows: Vec<Map<String, Value>> = refuted
+                                    .iter()
+                                    .filter(selected)
+                                    .filter_map(|n| {
+                                        let p = plan?;
+                                        let why = p.status(n).to_string();
+                                        Some(Map::from_iter([
+                                            ("function".into(), json!(n)),
+                                            ("result".into(), json!("refuted")),
+                                            ("error".into(), json!(why)),
+                                            (
+                                                "release".into(),
+                                                release::row(p, n, &Outcome::Statement(why)),
+                                            ),
+                                        ]))
+                                    })
+                                    .collect();
+                                let proofs = names
+                                    .iter()
+                                    .filter(selected)
+                                    .map(|n| {
+                                        let (mut row, outcome) =
+                                            prove(&o, &head, n, tmp.path(), plan);
+                                        if let (Some(p), Some(outcome)) = (plan, outcome) {
+                                            row.insert(
+                                                "release".into(),
+                                                release::row(p, n, &outcome),
+                                            );
+                                            outcomes.insert(n.clone(), outcome);
+                                        }
+                                        row
+                                    })
+                                    .collect::<Vec<_>>();
+                                rows.extend(proofs);
+                                rows
+                            };
+                        // the release: written whatever the results, also when nothing was
+                        // eligible for a proof (every function refuted)
+                        let stem = Path::new(&src)
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let written = release.and_then(|p| {
+                            p.write(Path::new(&self.release_dir), &stem, &head, &outcomes)
+                        });
+                        match written {
+                            Ok((path, summary)) => {
+                                eprintln!("release: {}", path.display());
+                                for line in summary {
+                                    eprintln!("  {line}");
+                                }
+                                for row in &mut rows {
+                                    row.insert(
+                                        "release_file".into(),
+                                        json!(path.to_string_lossy()),
+                                    );
+                                }
+                            }
+                            Err(why) => {
+                                eprintln!("release: none for {src}: {why}");
+                                for row in &mut rows {
+                                    row.insert("release_file".into(), Value::Null);
+                                    row.insert("release_error".into(), json!(why));
+                                }
+                            }
+                        }
+                        rows
                     }
-                    Ok((head, names)) => names
-                        .iter()
-                        .filter(|n| only.is_empty() || only.contains(n))
-                        .map(|n| prove(&o, &head, n, tmp.path()))
-                        .collect(),
                 },
             };
             for r in rows {

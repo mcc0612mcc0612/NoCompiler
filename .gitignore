@@ -271,6 +271,8 @@ __marimo__/
 /examples/demo/build/
 # `nocompiler compile` output (default -o)
 nocompiler-out/
+nocompiler-release
 
 # Agent briefs and working logs (kept out of the repository)
 .kiro/
+
