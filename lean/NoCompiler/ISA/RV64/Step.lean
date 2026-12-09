@@ -28,7 +28,7 @@ namespace NoCompiler
 
 /-! ## Regions and permissions -/
 
-/-- Regions and permissions are the shared 64-bit ones (`isa/shared/NoCompiler/Shared/Mem.lean`). -/
+/-- Regions and permissions are the shared 64-bit ones (`NoCompiler/Shared/Mem.lean`). -/
 abbrev Region := Shared.Region 64
 abbrev Perm := Shared.Perm 64
 

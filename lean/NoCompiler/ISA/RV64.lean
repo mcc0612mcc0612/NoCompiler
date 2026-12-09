@@ -21,7 +21,7 @@ import NoCompiler.ISA.RV64.Step
 import NoCompiler.ISA.RV64.Typed.Api
 
 /-!
-`NoCompiler.ISA.RV64`: RV64 (RV64IM + Zba + Zbb): the trusted model (`isa/rv64`), its lemmas and adequacy,
+`NoCompiler.ISA.RV64`: RV64 (RV64IM + Zba + Zbb): the trusted model (`NoCompiler/ISA/RV64/Isa.lean`, `Machine.lean`), its lemmas and adequacy,
 the mixed-width machine, the typed semantics and the relational adapters.
 Entry module: imports every `NoCompiler/ISA/RV64/` module.
 -/

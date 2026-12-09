@@ -35,7 +35,7 @@ def aligned32 (a : Addr32) (n : Nat) : Prop := a.toNat % n = 0
 instance (a : Addr32) (n : Nat) : Decidable (aligned32 a n) :=
   inferInstanceAs (Decidable (a.toNat % n = 0))
 
-/-- Regions, permissions and code domains are the shared 32-bit ones (`isa/shared/NoCompiler/Shared/Mem.lean`). -/
+/-- Regions, permissions and code domains are the shared 32-bit ones (`NoCompiler/Shared/Mem.lean`). -/
 abbrev Region32 := Shared.Region 32
 abbrev Perm32 := Shared.Perm 32
 abbrev Dom32 := Shared.Dom 32

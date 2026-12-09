@@ -26,27 +26,25 @@ precompileModules = true
 # (memory, permissions, code domains). The ISA models import it, so it is a library of its own.
 [[lean_lib]]
 name = "SharedModel"
-srcDir = "isa/shared"
 roots = ["NoCompiler.Shared.Mem", "NoCompiler.Shared.Access"]
 precompileModules = true
 
-# ISA sources are grouped on disk by target. The roots keep the public module
-# names used by generated and external proof files.
+# The trusted ISA models live in NoCompiler/ISA/<target>/ beside the rest of the library: every
+# NoCompiler.* module is under the one source folder (the editor's go-to-definition looks for a
+# module only in the first source folder that has a NoCompiler/ directory). The roots name the
+# trusted files.
 [[lean_lib]]
 name = "RV64Model"
-srcDir = "isa/rv64"
 roots = ["NoCompiler.ISA.RV64.Isa", "NoCompiler.ISA.RV64.Machine"]
 precompileModules = true
 
 [[lean_lib]]
 name = "Armv7emModel"
-srcDir = "isa/armv7em"
 roots = ["NoCompiler.ISA.Armv7EM.Isa"]
 precompileModules = true
 
 [[lean_lib]]
 name = "AArch64Extensions"
-srcDir = "isa/aarch64"
 roots = ["NoCompiler.ISA.AArch64.Ext.Dot", "NoCompiler.ISA.AArch64.Ext.Instr"]
 precompileModules = true
 

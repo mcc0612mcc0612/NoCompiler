@@ -58,7 +58,7 @@ end State
 
 /- `readLE m a n` (the `n` bytes from `a` as a natural number, least significant byte first)
     and `writeLE m a v n` (store the low `n` bytes of `v` at `a`) are the shared definitions
-    of `isa/shared/NoCompiler/Shared/Mem.lean`, at width 64. -/
+    of `NoCompiler/Shared/Mem.lean`, at width 64. -/
 export Shared (readLE writeLE)
 
 def read8 (m : Word → Byte) (a : Word) : Word := BitVec.ofNat 64 (readLE m a 1)
