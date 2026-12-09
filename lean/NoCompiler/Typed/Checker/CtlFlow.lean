@@ -15,6 +15,15 @@ permissions, the successor's pc) comes from the lowering's correspondence
 (`Generic.Transfer.checkInstruction_sound`); only the abstract domain's own transfers are proved
 here (`Typed/Sound/CtlFlow.lean`).
 -/
+namespace NoCompiler.Typed
+
+/-- A branch direction no run takes: the type before the branch refutes one of the
+    direction's facts. Its edge needs no check (the target's type may mention values
+    that exist only on the other paths into it). -/
+def Fn.deadDir (S : STy) (ps : List Constr) : Bool := ps.any fun p => S.ent (.not p)
+
+end NoCompiler.Typed
+
 namespace NoCompiler.Typed.CtlFlow
 
 open NoCompiler.Shared
@@ -235,14 +244,17 @@ def step0 (f : Fn) (R : Rules) (q : Q) : RV64.Lower.Op → Option Q
 def step (f : Fn) (R : Rules) (q : Q) (op : RV64.Lower.Op) : Option Q :=
   if readsTmp op then none else step0 f R q op
 
-/-- On a branch edge: the facts of the comparison's outcome (`Fn.branchFacts`). -/
+/-- On a branch edge: the facts of the comparison's outcome (`Fn.branchFacts`); none for a
+    direction the type refutes. -/
 def assume (facts : STy → BrOp → IExpr → IExpr → List Constr × List Constr) (q : Q)
     (c : CExp 64 LReg) (b : Bool) : Option Q :=
   match brOf c with
   | some (op, r1, r2) =>
     match q.S.reg r1, q.S.reg r2 with
     | some e1, some e2 =>
-      some { q with S := q.S.addFacts (if b then (facts q.S op e1 e2).1 else (facts q.S op e1 e2).2) }
+      let ps := if b then (facts q.S op e1 e2).1 else (facts q.S op e1 e2).2
+      -- a dead direction (`Fn.deadDir`) is pruned: no run takes it
+      if Fn.deadDir q.S ps then none else some { q with S := q.S.addFacts ps }
     | _, _ => some q
   | none => some q
 

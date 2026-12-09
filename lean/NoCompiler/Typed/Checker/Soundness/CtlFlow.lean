@@ -520,11 +520,18 @@ theorem assume0_sound (hst : f.StructSpec) (k : Nat) (ι : Val) {q : Q} {c : CEx
         | some e2 =>
           obtain ⟨ι'', g1, g2, gt, gf⟩ := f.branch_sound hst.protFresh hI h1 h2 op
           have hI2 := hI.congr g2 (fun y hy => g1 y (hst.protFresh y hy))
-          refine ⟨_, rfl, s, ι'', rfl, hpc, ?_, fun y hy => (g1 y hy).trans (hag y hy)⟩
           rw [brOf_eval hb s]
           cases hev : evalBr op (s.reg r1) (s.reg r2)
-          · simpa using hI2.addFacts (gf hev)
-          · simpa using hI2.addFacts (gt hev)
+          · have hd : Fn.deadDir q.S (f.branchFacts q.S op e1 e2).2 = false :=
+              Bool.eq_false_iff.2 fun h => Fn.deadDir_absurd hI2 h (gf hev)
+            exact ⟨{ q with S := q.S.addFacts (f.branchFacts q.S op e1 e2).2 }, by simp [hd],
+              s, ι'', rfl, hpc, by simpa using hI2.addFacts (gf hev),
+              fun y hy => (g1 y hy).trans (hag y hy)⟩
+          · have hd : Fn.deadDir q.S (f.branchFacts q.S op e1 e2).1 = false :=
+              Bool.eq_false_iff.2 fun h => Fn.deadDir_absurd hI2 h (gt hev)
+            exact ⟨{ q with S := q.S.addFacts (f.branchFacts q.S op e1 e2).1 }, by simp [hd],
+              s, ι'', rfl, hpc, by simpa using hI2.addFacts (gt hev),
+              fun y hy => (g1 y hy).trans (hag y hy)⟩
 
 /-- A load into `x0`: the lowering loads into the temporary. -/
 theorem loadTmp_sound (hst : f.StructSpec) (k : Nat) (ι : Val) {q q' : Q} {acc : Access}
